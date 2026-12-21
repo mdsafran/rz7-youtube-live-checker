@@ -14,7 +14,6 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-      YOUTUBE_COOKIES_FILE: ${{ runner.temp }}/youtube-cookies.txt
 
     steps:
       - name: Checkout repository
@@ -28,6 +27,7 @@ jobs:
       - name: Prepare optional YouTube cookies
         env:
           YOUTUBE_COOKIES_B64: ${{ secrets.YOUTUBE_COOKIES_B64 }}
+          YOUTUBE_COOKIES_FILE: ${{ runner.temp }}/youtube-cookies.txt
         run: |
           if [ -n "${YOUTUBE_COOKIES_B64:-}" ]; then
             printf '%s' "$YOUTUBE_COOKIES_B64" | base64 --decode > "$YOUTUBE_COOKIES_FILE"
@@ -40,8 +40,10 @@ jobs:
           pip install -r github-actions/youtube-checker/requirements.txt
 
       - name: Run YouTube live checker
+        env:
+          YOUTUBE_COOKIES_FILE: ${{ runner.temp }}/youtube-cookies.txt
         run: python github-actions/youtube-checker/check_youtube_live.py
-
+  
       - name: Summary
         if: always()
         run: |
