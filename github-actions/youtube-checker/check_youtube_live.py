@@ -36,6 +36,7 @@ import yt_dlp
 # ── Supabase config from environment ────────────────────────────
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
 SUPABASE_SERVICE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+YOUTUBE_COOKIES_FILE = os.environ.get("YOUTUBE_COOKIES_FILE", "")
 
 # ── Constants ───────────────────────────────────────────────────
 CHECKED_BY = "ytdlp"
@@ -129,43 +130,57 @@ def try_fetch_live_details(video_id: str) -> dict:
     Attempt a deep extraction of a live video to get viewer count + thumbnail.
     Falls back gracefully if YouTube blocks the request.
 
-    Returns dict with: viewers (int), thumbnail (str|None)
+    Returns dict with: viewers (int|None), thumbnail (str|None)
     """
     video_url = f"https://www.youtube.com/watch?v={video_id}"
+    client_attempts = [
+        ("tv,web", ["tv", "web"]),
+        ("web_safari", ["web_safari"]),
+        ("android_vr", ["android_vr"]),
+        ("android,web", ["android", "web"]),
+    ]
+    if os.path.isfile(YOUTUBE_COOKIES_FILE):
+        client_attempts.insert(1, ("tv_embedded", ["tv_embedded"]))
 
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "extract_flat": False,
-        "http_headers": BROWSER_HEADERS,
-        "socket_timeout": REQUEST_TIMEOUT,
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["android", "web"],
-            }
-        },
-    }
+    fallback_thumbnail = None
 
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(video_url, download=False)
+    for client_label, player_clients in client_attempts:
+        ydl_opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+            "extract_flat": False,
+            "check_formats": False,
+            "allow_unplayable_formats": True,
+            "http_headers": BROWSER_HEADERS,
+            "socket_timeout": REQUEST_TIMEOUT,
+            "extractor_args": {
+                "youtube": {
+                    "player_client": player_clients,
+                    "player_skip": ["webpage", "configs"],
+                }
+            },
+        }
+        if os.path.isfile(YOUTUBE_COOKIES_FILE):
+            ydl_opts["cookiefile"] = YOUTUBE_COOKIES_FILE
 
-        if info:
-            viewers = info.get("concurrent_view_count")
-            thumbnail = info.get("thumbnail")
-            return {
-                "viewers": int(viewers) if viewers is not None else None,
-                "thumbnail": thumbnail,
-            }
-    except Exception as e:
-        log(f"  Deep extraction failed (non-fatal): {str(e)[:150]}")
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(video_url, download=False)
 
-    # Fallback: construct thumbnail from video ID, no viewer count
+            if info:
+                fallback_thumbnail = fallback_thumbnail or info.get("thumbnail")
+                concurrent_viewers = info.get("concurrent_view_count")
+                if concurrent_viewers is not None:
+                    return {"viewers": int(concurrent_viewers), "thumbnail": fallback_thumbnail}
+        except Exception:
+            log(f"  Viewer extraction unavailable for {client_label} (non-fatal)")
+
     return {
         "viewers": None,
-        "thumbnail": f"https://i.ytimg.com/vi/{video_id}/maxresdefault_live.jpg",
+        "thumbnail": fallback_thumbnail or f"https://i.ytimg.com/vi/{video_id}/maxresdefault_live.jpg",
     }
+
 
 # ── Supabase API helpers ────────────────────────────────────────
 
@@ -198,7 +213,7 @@ def supabase_update(url: str, key: str, row_id: str, data: dict) -> None:
 # ── Main checker logic ──────────────────────────────────────────
 
 def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = None, limit: int | None = None) -> dict:
-    params = {"select": "id,slug,name,youtube_url,youtube_is_live"}
+    params = {"select": "id,slug,name,youtube_url,youtube_is_live,youtube_viewer_count"}
     if slug_filter:
         params["slug"] = f"eq.{slug_filter}"
 
@@ -230,7 +245,8 @@ def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = No
 
         video_id = check["video_id"]
         title = check["title"]
-        viewers = None
+        previous_viewers = member.get("youtube_viewer_count")
+        viewers = int(previous_viewers or 0)
         thumbnail = None
         video_url = None
 
@@ -239,10 +255,12 @@ def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = No
             log(f"  → LIVE: {title}")
             # Try to get viewer count + thumbnail via deep extraction
             details = try_fetch_live_details(video_id)
-            viewers = details["viewers"]
-            thumbnail = details["thumbnail"]
-            if viewers:
+            if details["viewers"] is not None:
+                viewers = details["viewers"]
                 log(f"  → Viewers: {viewers}")
+            else:
+                log(f"  → Viewers unavailable; preserving previous count: {viewers}")
+            thumbnail = details["thumbnail"]
         elif status == "OFFLINE":
             log(f"  → OFFLINE")
         else:
@@ -269,15 +287,12 @@ def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = No
             update_data = {
                 "youtube_is_live": True,
                 "youtube_live_title": title,
+                "youtube_viewer_count": viewers,
                 "youtube_video_url": video_url,
                 "youtube_thumbnail_url": thumbnail,
                 "youtube_last_checked": now_iso,
                 "youtube_checked_by": CHECKED_BY,
             }
-
-            # Only update the count when a concurrent viewer count was extracted.
-            if viewers is not None:
-                update_data["youtube_viewer_count"] = viewers
         else:  # OFFLINE
             update_data = {
                 "youtube_is_live": False,
