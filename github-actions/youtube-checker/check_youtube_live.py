@@ -84,6 +84,11 @@ def check_streams_tab(streams_url: str) -> dict:
         "extract_flat": True,
         "http_headers": BROWSER_HEADERS,
         "socket_timeout": REQUEST_TIMEOUT,
+      'extractor_args': {
+    'youtube': {
+        'player_client': ['tv', 'web']
+    }
+}
     }
 
     try:
