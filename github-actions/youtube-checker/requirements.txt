@@ -1,2 +1,2 @@
-yt-dlp[default]
+yt-dlp>=2024.10.7
 requests>=2.31.0
