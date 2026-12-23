@@ -93,13 +93,13 @@ def check_streams_tab(streams_url: str) -> dict:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(streams_url, download=False)
           
-        if info is None:
-            return {"status": "UNKNOWN", "video_id": None, "title": None, "subscribers": None, "error": "no info"}
-
         subscribers = info.get("channel_follower_count")
 
         if not isinstance(subscribers, int) or subscribers < 0:
             subscribers = None
+
+        if info is None:
+            return {"status": "UNKNOWN", "video_id": None, "title": None, "subscribers": None, "error": "no info"}
 
         entries = info.get("entries") or []
 
@@ -131,34 +131,6 @@ def check_streams_tab(streams_url: str) -> dict:
     except Exception as e:
         log(f"  Unexpected error: {type(e).__name__}: {e}")
         return {"status": "UNKNOWN", "video_id": None, "title": None, "subscribers": None, "error": f"{type(e).__name__}: {e}"}
-
-def get_channel_subscribers(channel_url: str) -> int | None:
-    ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "extract_flat": True,
-        "http_headers": BROWSER_HEADERS,
-        "socket_timeout": REQUEST_TIMEOUT,
-    }
-
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(channel_url, download=False)
-
-        if not info:
-            return None
-
-        subscribers = info.get("channel_follower_count")
-
-        if isinstance(subscribers, int) and subscribers >= 0:
-            return subscribers
-
-        return None
-
-    except Exception as e:
-        log(f"  Subscriber fetch failed: {e}")
-        return None
 
 
 INITIAL_DATA_PATTERN = re.compile(r"(?P<name>ytInitialPlayerResponse|ytInitialData)\s*=", re.ASCII)
@@ -424,9 +396,6 @@ def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = No
         log(f"Checking: {name} ({slug})")
         check = check_streams_tab(streams_url)
 
-        subscribers = get_channel_subscribers(channel_url)
-        log(f"  → Subscribers: {subscribers}")
-
         results["checked"] += 1
         status = check["status"]
         results[status.lower()] += 1
@@ -435,6 +404,7 @@ def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = No
 
         video_id = check["video_id"]
         title = check["title"]
+        subscribers = check.get("subscribers")
         previous_viewers = member.get("youtube_viewer_count")
         viewers = int(previous_viewers or 0)
         thumbnail = None
