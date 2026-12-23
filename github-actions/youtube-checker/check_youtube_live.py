@@ -94,7 +94,7 @@ def check_streams_tab(streams_url: str) -> dict:
             info = ydl.extract_info(streams_url, download=False)
           
         if info is None:
-    return {"status": "UNKNOWN", "video_id": None, "title": None, "subscribers": None, "error": "no info"}
+            return {"status": "UNKNOWN", "video_id": None, "title": None, "subscribers": None, "error": "no info"}
 
 subscribers = info.get("channel_follower_count")
 
