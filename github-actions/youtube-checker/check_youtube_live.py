@@ -93,7 +93,7 @@ def check_streams_tab(streams_url: str) -> dict:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(streams_url, download=False)
           
-          subscribers = info.get("channel_follower_count")
+        subscribers = info.get("channel_follower_count")
 
 if not isinstance(subscribers, int) or subscribers < 0:
     subscribers = None
