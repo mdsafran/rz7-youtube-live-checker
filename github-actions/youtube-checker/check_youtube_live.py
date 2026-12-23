@@ -92,9 +92,13 @@ def check_streams_tab(streams_url: str) -> dict:
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(streams_url, download=False)
+          subscribers = info.get("channel_follower_count")
+
+if not isinstance(subscribers, int) or subscribers < 0:
+    subscribers = None
 
         if info is None:
-            return {"status": "UNKNOWN", "video_id": None, "title": None, "error": "no info"}
+            return {"status": "UNKNOWN", "video_id": None, "title": None, "subscribers": None, "error": "no info"}
 
         entries = info.get("entries") or []
 
@@ -105,6 +109,7 @@ def check_streams_tab(streams_url: str) -> dict:
             live_status = entry.get("live_status")
             if live_status == "is_live":
                 return {
+                    "subscribers": subscribers, 
                     "status": "LIVE",
                     "video_id": entry.get("id"),
                     "title": entry.get("title"),
@@ -112,19 +117,19 @@ def check_streams_tab(streams_url: str) -> dict:
                 }
 
         # No live entry found — channel is offline
-        return {"status": "OFFLINE", "video_id": None, "title": None, "error": None}
+        return {"status": "OFFLINE", "video_id": None, "title": None, "subscribers": subscribers, "error": None}
 
     except yt_dlp.utils.DownloadError as e:
         err_str = str(e)
         # "Unable to recognize tab page" → channel genuinely has no streams tab
         if "Unable to recognize tab page" in err_str:
-            return {"status": "OFFLINE", "video_id": None, "title": None, "error": None}
+            return {"status": "OFFLINE", "video_id": None, "title": None, "subscribers": None, "error": None}
         log(f"  DownloadError: {err_str[:200]}")
-        return {"status": "UNKNOWN", "video_id": None, "title": None, "error": err_str[:500]}
+        return {"status": "UNKNOWN", "video_id": None, "title": None, "subscribers": None, "error": err_str[:500]}
 
     except Exception as e:
         log(f"  Unexpected error: {type(e).__name__}: {e}")
-        return {"status": "UNKNOWN", "video_id": None, "title": None, "error": f"{type(e).__name__}: {e}"}
+        return {"status": "UNKNOWN", "video_id": None, "title": None, "subscribers": None, "error": f"{type(e).__name__}: {e}"}
 
 
 INITIAL_DATA_PATTERN = re.compile(r"(?P<name>ytInitialPlayerResponse|ytInitialData)\s*=", re.ASCII)
@@ -398,6 +403,7 @@ def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = No
 
         video_id = check["video_id"]
         title = check["title"]
+        subscribers = check.get("subscribers")
         previous_viewers = member.get("youtube_viewer_count")
         viewers = int(previous_viewers or 0)
         thumbnail = None
@@ -456,6 +462,10 @@ def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = No
                 "youtube_last_checked": now_iso,
                 "youtube_checked_by": CHECKED_BY,
             }
+
+          if subscribers is not None:
+    update_data["youtube_subscribers"] = subscribers
+    log(f"  → YouTube subscribers: {subscribers}")
 
         try:
             supabase_update(supabase_url, supabase_key, member["id"], update_data)
