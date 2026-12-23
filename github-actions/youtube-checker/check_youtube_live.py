@@ -464,8 +464,6 @@ def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = No
                 "youtube_last_checked": now_iso,
                 "youtube_checked_by": CHECKED_BY,
             }
-        if status == "OFFLINE":
-            log(f"  → OFFLINE: {subscribers}")
         if subscribers is not None:
             update_data["youtube_subscribers"] = subscribers
             log(f"  → YouTube subscribers: {subscribers}")
