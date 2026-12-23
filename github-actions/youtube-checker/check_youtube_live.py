@@ -25,10 +25,12 @@ Usage:
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.parse
 from datetime import datetime, timezone
+from http.cookiejar import MozillaCookieJar
 
 import requests
 import yt_dlp
@@ -125,56 +127,207 @@ def check_streams_tab(streams_url: str) -> dict:
         return {"status": "UNKNOWN", "video_id": None, "title": None, "error": f"{type(e).__name__}: {e}"}
 
 
+INITIAL_DATA_PATTERN = re.compile(r"(?P<name>ytInitialPlayerResponse|ytInitialData)\s*=", re.ASCII)
+EXPLICIT_VIEWER_KEYS = {
+    "concurrentViewers",
+    "concurrent_viewers",
+    "concurrent_view_count",
+    "watchingNow",
+    "watching_now",
+    "viewerCount",
+}
+VIEWER_TEXT_KEYS = {
+    "viewCount",
+    "shortViewCount",
+    "extraShortViewCount",
+    "viewCountText",
+    "viewerCount",
+    "watchingNow",
+    "watching_now",
+}
+VIEWER_RENDERER_KEYS = {
+    "videoViewCountRenderer",
+    "liveChatRenderer",
+    "liveBroadcastDetails",
+}
+
+
+def _extract_json_object(text: str, start: int) -> dict | None:
+    object_start = text.find("{", start)
+    if object_start < 0:
+        return None
+
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(object_start, len(text)):
+        character = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                in_string = False
+            continue
+
+        if character == '"':
+            in_string = True
+        elif character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    payload = json.loads(text[object_start:index + 1])
+                except json.JSONDecodeError:
+                    return None
+                return payload if isinstance(payload, dict) else None
+
+    return None
+
+
+def _extract_initial_payloads(html_text: str) -> list[dict]:
+    payloads = []
+    for match in INITIAL_DATA_PATTERN.finditer(html_text):
+        payload = _extract_json_object(html_text, match.end())
+        if payload is not None:
+            payloads.append(payload)
+    return payloads
+
+
+def _parse_exact_count(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if not isinstance(value, str):
+        return None
+
+    normalized = value.strip()
+    if not re.fullmatch(r"[0-9][0-9,\s]*", normalized):
+        return None
+    return int(normalized.replace(",", "").replace(" ", ""))
+
+
+def _parse_watching_text(value: object) -> int | None:
+    if not isinstance(value, str) or "watching" not in value.lower():
+        return None
+
+    match = re.search(r"(?<![\w.])([0-9][0-9,\s]*)\s+watching(?:\s+now)?\b", value, re.IGNORECASE)
+    return _parse_exact_count(match.group(1)) if match else None
+
+
+def _find_watching_text(value: object) -> int | None:
+    if isinstance(value, str):
+        return _parse_watching_text(value)
+    if isinstance(value, list):
+        for item in value:
+            count = _find_watching_text(item)
+            if count is not None:
+                return count
+        return None
+    if isinstance(value, dict):
+        for child in value.values():
+            count = _find_watching_text(child)
+            if count is not None:
+                return count
+    return None
+
+
+def _find_concurrent_viewers(value: object) -> int | None:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key in EXPLICIT_VIEWER_KEYS:
+                count = _parse_exact_count(child)
+                if count is not None:
+                    return count
+            if key in VIEWER_TEXT_KEYS or key in VIEWER_RENDERER_KEYS:
+                count = _find_watching_text(child)
+                if count is not None:
+                    return count
+            count = _find_concurrent_viewers(child)
+            if count is not None:
+                return count
+    elif isinstance(value, list):
+        for child in value:
+            count = _find_concurrent_viewers(child)
+            if count is not None:
+                return count
+    return None
+
+
+def _find_thumbnail(value: object) -> str | None:
+    if isinstance(value, dict):
+        thumbnails = value.get("thumbnails")
+        if isinstance(thumbnails, list):
+            for thumbnail in reversed(thumbnails):
+                if isinstance(thumbnail, dict) and isinstance(thumbnail.get("url"), str):
+                    return thumbnail["url"]
+        for child in value.values():
+            thumbnail = _find_thumbnail(child)
+            if thumbnail:
+                return thumbnail
+    elif isinstance(value, list):
+        for child in value:
+            thumbnail = _find_thumbnail(child)
+            if thumbnail:
+                return thumbnail
+    return None
+
+
+def _load_youtube_cookies() -> MozillaCookieJar | None:
+    if not os.path.isfile(YOUTUBE_COOKIES_FILE):
+        return None
+
+    try:
+        cookies = MozillaCookieJar(YOUTUBE_COOKIES_FILE)
+        cookies.load(ignore_discard=True, ignore_expires=True)
+        return cookies
+    except Exception:
+        log("  Public viewer page cookie file could not be loaded; continuing without it")
+        return None
+
+
 def try_fetch_live_details(video_id: str) -> dict:
     """
-    Attempt a deep extraction of a live video to get viewer count + thumbnail.
-    Falls back gracefully if YouTube blocks the request.
+    Read a live viewer count from YouTube's public watch-page metadata.
 
-    Returns dict with: viewers (int|None), thumbnail (str|None)
+    Only explicit concurrent-viewer fields or exact `watching now` text are accepted.
+    Total view counts are never used as a fallback.
     """
-    video_url = f"https://www.youtube.com/watch?v={video_id}"
-    client_attempts = [
-        ("tv,web", ["tv", "web"]),
-        ("web_safari", ["web_safari"]),
-        ("android_vr", ["android_vr"]),
-        ("android,web", ["android", "web"]),
+    page_urls = [
+        f"https://www.youtube.com/watch?v={video_id}",
+        f"https://www.youtube.com/live/{video_id}",
     ]
-    if os.path.isfile(YOUTUBE_COOKIES_FILE):
-        client_attempts.insert(1, ("tv_embedded", ["tv_embedded"]))
-
+    cookies = _load_youtube_cookies()
     fallback_thumbnail = None
 
-    for client_label, player_clients in client_attempts:
-        ydl_opts = {
-            "quiet": True,
-            "no_warnings": True,
-            "skip_download": True,
-            "extract_flat": False,
-            "check_formats": False,
-            "allow_unplayable_formats": True,
-            "http_headers": BROWSER_HEADERS,
-            "socket_timeout": REQUEST_TIMEOUT,
-            "extractor_args": {
-                "youtube": {
-                    "player_client": player_clients,
-                    "player_skip": ["webpage", "configs"],
-                }
-            },
-        }
-        if os.path.isfile(YOUTUBE_COOKIES_FILE):
-            ydl_opts["cookiefile"] = YOUTUBE_COOKIES_FILE
-
+    for page_url in page_urls:
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(video_url, download=False)
-
-            if info:
-                fallback_thumbnail = fallback_thumbnail or info.get("thumbnail")
-                concurrent_viewers = info.get("concurrent_view_count")
-                if concurrent_viewers is not None:
-                    return {"viewers": int(concurrent_viewers), "thumbnail": fallback_thumbnail}
+            response = requests.get(
+                page_url,
+                headers={**BROWSER_HEADERS, "Accept": "text/html"},
+                cookies=cookies,
+                timeout=REQUEST_TIMEOUT,
+            )
         except Exception:
-            log(f"  Viewer extraction unavailable for {client_label} (non-fatal)")
+            log("  Public viewer page request failed (non-fatal)")
+            continue
+
+        if response.status_code != 200:
+            log(f"  Public viewer page returned HTTP {response.status_code} (non-fatal)")
+            continue
+
+        payloads = _extract_initial_payloads(response.text)
+        for payload in payloads:
+            fallback_thumbnail = fallback_thumbnail or _find_thumbnail(payload)
+            viewers = _find_concurrent_viewers(payload)
+            if viewers is not None:
+                log(f"  Public page concurrent viewers: {viewers}")
+                return {"viewers": viewers, "thumbnail": fallback_thumbnail}
+
+        log("  Public page contained no exact concurrent viewer value")
 
     return {
         "viewers": None,
@@ -253,7 +406,7 @@ def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = No
         if status == "LIVE" and video_id:
             video_url = f"https://www.youtube.com/watch?v={video_id}"
             log(f"  → LIVE: {title}")
-            # Try to get viewer count + thumbnail via deep extraction
+            # Viewer count comes from a separate public-page fetch, never from yt-dlp
             details = try_fetch_live_details(video_id)
             if details["viewers"] is not None:
                 viewers = details["viewers"]
