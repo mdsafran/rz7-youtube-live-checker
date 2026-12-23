@@ -464,9 +464,9 @@ def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = No
                 "youtube_checked_by": CHECKED_BY,
             }
 
-          if subscribers is not None:
-    update_data["youtube_subscribers"] = subscribers
-    log(f"  → YouTube subscribers: {subscribers}")
+        if subscribers is not None:
+            update_data["youtube_subscribers"] = subscribers
+            log(f"  → YouTube subscribers: {subscribers}")
 
         try:
             supabase_update(supabase_url, supabase_key, member["id"], update_data)
