@@ -95,8 +95,8 @@ def check_streams_tab(streams_url: str) -> dict:
           
         subscribers = info.get("channel_follower_count")
 
-            if not isinstance(subscribers, int) or subscribers < 0:
-        subscribers = None
+        if not isinstance(subscribers, int) or subscribers < 0:
+            subscribers = None
 
         if info is None:
             return {"status": "UNKNOWN", "video_id": None, "title": None, "subscribers": None, "error": "no info"}
