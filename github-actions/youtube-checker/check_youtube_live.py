@@ -124,7 +124,7 @@ def check_streams_tab(streams_url: str) -> dict:
         err_str = str(e)
         # "Unable to recognize tab page" → channel genuinely has no streams tab
         if "Unable to recognize tab page" in err_str:
-            return {"status": "OFFLINE", "video_id": None, "title": None, "subscribers": None, "error": None}
+            return {"status": "OFFLINE", "video_id": None, "title": None, "subscribers": subscribers, "error": None}
         log(f"  DownloadError: {err_str[:200]}")
         return {"status": "UNKNOWN", "video_id": None, "title": None, "subscribers": None, "error": err_str[:500]}
 
@@ -430,6 +430,7 @@ def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = No
             "name": name,
             "slug": slug,
             "channel_url": channel_url,
+            "subscribers": subscribers,
             "status": status,
             "title": title,
             "viewers": viewers,
