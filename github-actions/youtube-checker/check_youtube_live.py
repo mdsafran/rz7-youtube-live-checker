@@ -89,17 +89,20 @@ def check_streams_tab(streams_url: str) -> dict:
         "socket_timeout": REQUEST_TIMEOUT,
     }
 
+    # Must exist before the try block: the DownloadError handlers below
+    # reference it even when extraction fails before assignment.
+    subscribers = None
+
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(streams_url, download=False)
-          
-        subscribers = info.get("channel_follower_count")
-
-        if not isinstance(subscribers, int) or subscribers < 0:
-            subscribers = None
 
         if info is None:
             return {"status": "UNKNOWN", "video_id": None, "title": None, "subscribers": None, "error": "no info"}
+
+        subscribers = info.get("channel_follower_count")
+        if not isinstance(subscribers, int) or subscribers < 0:
+            subscribers = None
 
         entries = info.get("entries") or []
 
