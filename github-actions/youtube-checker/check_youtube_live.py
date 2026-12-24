@@ -285,6 +285,81 @@ def _find_thumbnail(value: object) -> str | None:
     return None
 
 
+SUBSCRIBER_TEXT_PATTERN = re.compile(r"([0-9][0-9.,]*)\s*([KkMmBb])?\s*subscribers?", re.IGNORECASE)
+SUFFIX_MULTIPLIERS = {"K": 1_000, "M": 1_000_000, "B": 1_000_000_000}
+
+
+def _parse_subscriber_text(value: object) -> int | None:
+    """Parse the count YouTube itself publishes, e.g. '59K subscribers' → 59000."""
+    if not isinstance(value, str):
+        return None
+    match = SUBSCRIBER_TEXT_PATTERN.search(value)
+    if not match:
+        return None
+    number = float(match.group(1).replace(",", ""))
+    suffix = (match.group(2) or "").upper()
+    number *= SUFFIX_MULTIPLIERS.get(suffix, 1)
+    count = int(number)
+    return count if count >= 0 else None
+
+
+def _find_subscriber_count(value: object) -> int | None:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key in ("subscriberCountText", "subscriberCount"):
+                count = _parse_subscriber_text(child)
+                if count is not None:
+                    return count
+            count = _find_subscriber_count(child)
+            if count is not None:
+                return count
+    elif isinstance(value, list):
+        for child in value:
+            count = _find_subscriber_count(child)
+            if count is not None:
+                return count
+    return None
+
+
+def build_about_url(channel_url: str) -> str:
+    url = channel_url.rstrip("/")
+    for tab in ("/streams", "/live", "/featured", "/videos", "/about"):
+        if url.endswith(tab):
+            url = url[: -len(tab)]
+    return url + "/about"
+
+
+def fetch_subscriber_count(channel_url: str) -> int | None:
+    """
+    Read the subscriber count from the channel's public About page.
+
+    Separate from live detection; a failure here never affects LIVE/OFFLINE
+    results and simply leaves the previously saved count untouched.
+    """
+    try:
+        response = requests.get(
+            build_about_url(channel_url),
+            headers={**BROWSER_HEADERS, "Accept": "text/html"},
+            timeout=REQUEST_TIMEOUT,
+        )
+    except Exception:
+        log("  Channel about page request failed (non-fatal)")
+        return None
+
+    if response.status_code != 200:
+        log(f"  Channel about page returned HTTP {response.status_code} (non-fatal)")
+        return None
+
+    for payload in _extract_initial_payloads(response.text):
+        count = _find_subscriber_count(payload)
+        if count is not None:
+            log(f"  Channel subscribers: {count}")
+            return count
+
+    log("  Channel page contained no subscriber count")
+    return None
+
+
 def _load_youtube_cookies() -> MozillaCookieJar | None:
     if not os.path.isfile(YOUTUBE_COOKIES_FILE):
         return None
@@ -407,7 +482,10 @@ def run_check(supabase_url: str, supabase_key: str, slug_filter: str | None = No
 
         video_id = check["video_id"]
         title = check["title"]
+        # Flat extraction rarely carries the count; fall back to the About page.
         subscribers = check.get("subscribers")
+        if subscribers is None:
+            subscribers = fetch_subscriber_count(channel_url)
         previous_viewers = member.get("youtube_viewer_count")
         viewers = int(previous_viewers or 0)
         thumbnail = None
